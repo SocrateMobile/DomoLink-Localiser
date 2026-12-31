@@ -20,10 +20,11 @@
       },
       "apple": {
         "title": "Apple Find My (iCloud) Login",
-        "description": "Sign in with your Apple ID (2FA code verification supported on the next step).",
+        "description": "Select an Apple account already configured in Home Assistant (iCloud / iCloud3) or enter a new Apple ID (SRP-6a + 2FA).",
         "data": {
-          "apple_id": "Apple ID (email)",
-          "apple_password": "Apple Password",
+          "existing_account": "Existing Apple account detected on Home Assistant (auto-import)",
+          "apple_id": "Apple ID (if new account)",
+          "apple_password": "Apple Password (if new account)",
           "notify_service": "Notify service (optional)"
         }
       },

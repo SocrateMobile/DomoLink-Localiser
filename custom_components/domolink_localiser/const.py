@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_localiser"
 NAME = "DomoLink Localiser"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 PANEL_URL_PATH = "domolink-localiser"
 PANEL_TITLE = "DomoLink Localiser"

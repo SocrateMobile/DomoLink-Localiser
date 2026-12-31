@@ -1,13 +1,14 @@
-"""Native async Apple iCloud Find My provider (login + 2FA + Play Sound + Lost Mode)."""
+"""Apple iCloud Find My provider using pyicloud (SRP-6a + 2FA + Play Sound + Lost Mode + existing HA account import)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import logging
+from pathlib import Path
 import re
 from typing import Any
 
-import aiohttp
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.core import HomeAssistant
 
 from ..const import (
     CAT_DEVICE,
@@ -25,12 +26,6 @@ from . import (
 
 _LOGGER = logging.getLogger(__name__)
 
-APPLE_AUTH_URL = "https://idmsa.apple.com/appleauth/auth/signin"
-APPLE_2FA_URL = "https://idmsa.apple.com/appleauth/auth/verify/trusteddevice/securitycode"
-APPLE_TRUST_URL = "https://idmsa.apple.com/appleauth/auth/2sv/trust"
-ICLOUD_ACCOUNT_LOGIN_URL = "https://setup.icloud.com/setup/ws/1/accountLogin"
-APPLE_WIDGET_KEY = "d39ba9916b7251055b22c7f910e2ea796ee65e98b2ddecea8f5dde8d9d1a815d"
-
 
 def _apple_icon(device_class: str, model: str) -> str:
     txt = f"{device_class} {model}".lower()
@@ -45,173 +40,203 @@ def _apple_icon(device_class: str, model: str) -> str:
     return "mdi:cellphone"
 
 
+def discover_existing_ha_apple_accounts(hass: HomeAssistant) -> list[dict[str, str]]:
+    """Detect Apple iCloud accounts already configured in HA (icloud / icloud3) without logging secrets."""
+    found: list[dict[str, str]] = []
+    seen_users: set[str] = set()
+
+    # 1. Official HA 'icloud' config entries
+    try:
+        for entry in hass.config_entries.async_entries("icloud"):
+            u = str(entry.data.get("username") or "").strip()
+            p = str(entry.data.get("password") or "")
+            if u and u.lower() not in seen_users:
+                seen_users.add(u.lower())
+                cookie_dir = ""
+                if hasattr(hass, "config") and hasattr(hass.config, "path"):
+                    cdir = Path(hass.config.path(".storage", "icloud"))
+                    if cdir.is_dir():
+                        cookie_dir = str(cdir)
+                found.append(
+                    {
+                        "source": "icloud",
+                        "label": f"{u} (iCloud HA)",
+                        "apple_id": u,
+                        "password": p,
+                        "cookie_dir": cookie_dir,
+                    }
+                )
+    except Exception:
+        pass
+
+    # 2. iCloud3 config entries & storage file (.storage/icloud3/configuration)
+    try:
+        for entry in hass.config_entries.async_entries("icloud3"):
+            u = str(entry.data.get("username") or entry.data.get("apple_id") or "").strip()
+            p = str(entry.data.get("password") or "")
+            if u and u.lower() not in seen_users:
+                seen_users.add(u.lower())
+                found.append(
+                    {
+                        "source": "icloud3",
+                        "label": f"{u} (iCloud3)",
+                        "apple_id": u,
+                        "password": p,
+                        "cookie_dir": "",
+                    }
+                )
+    except Exception:
+        pass
+
+    try:
+        if hasattr(hass, "config") and hasattr(hass.config, "path"):
+            ic3_cfg = Path(hass.config.path(".storage", "icloud3", "configuration"))
+            if ic3_cfg.is_file():
+                raw = json.loads(ic3_cfg.read_text(encoding="utf-8"))
+                data = raw.get("data", raw) if isinstance(raw, dict) else {}
+                acct_list = data.get("apple_accounts") or []
+                if isinstance(acct_list, list):
+                    for acct in acct_list:
+                        if not isinstance(acct, dict):
+                            continue
+                        u = str(acct.get("username") or "").strip()
+                        p = str(acct.get("password") or "")
+                        if u and u.lower() not in seen_users:
+                            seen_users.add(u.lower())
+                            cdir = Path(hass.config.path(".storage", "icloud3", "cookies"))
+                            found.append(
+                                {
+                                    "source": "icloud3",
+                                    "label": f"{u} (iCloud3)",
+                                    "apple_id": u,
+                                    "password": p,
+                                    "cookie_dir": str(cdir) if cdir.is_dir() else "",
+                                }
+                            )
+                # Legacy single-account iCloud3 format
+                tracking = data.get("tracking") or {}
+                u_leg = str(tracking.get("username") or "").strip()
+                p_leg = str(tracking.get("password") or "")
+                if u_leg and u_leg.lower() not in seen_users:
+                    seen_users.add(u_leg.lower())
+                    found.append(
+                        {
+                            "source": "icloud3",
+                            "label": f"{u_leg} (iCloud3)",
+                            "apple_id": u_leg,
+                            "password": p_leg,
+                            "cookie_dir": "",
+                        }
+                    )
+    except Exception:
+        pass
+
+    return found
+
+
 class AppleICloudProvider(BaseLocationProvider):
-    """Connects directly to Apple iCloud Find My (no external iCloud3 dependency)."""
+    """Connects to Apple iCloud Find My via pyicloud (SRP-6a + 2FA + persistent cookies)."""
 
     source_key = SOURCE_APPLE_ICLOUD
 
-    def __init__(self, hass, entry_id: str, config: dict[str, Any]) -> None:
+    def __init__(self, hass: HomeAssistant, entry_id: str, config: dict[str, Any]) -> None:
         super().__init__(hass, entry_id, config)
-        self._ds_web_auth_token: str | None = config.get("ds_web_auth_token")
-        self._trust_token: str | None = config.get("trust_token")
-        self._scnt: str | None = config.get("scnt")
-        self._session_id: str | None = config.get("session_id")
-        self._findme_url: str | None = config.get("findme_url")
-        self._cookies: dict[str, str] = dict(config.get("cookies") or {})
+        self._api: Any = None
+        self._cookie_dir: str = str(config.get("cookie_dir") or "")
+        if not self._cookie_dir and hasattr(hass, "config") and hasattr(hass.config, "path"):
+            cdir = Path(hass.config.path(".storage", "domolink_localiser_icloud"))
+            try:
+                cdir.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+            self._cookie_dir = str(cdir)
 
     def export_session(self) -> dict[str, Any]:
-        return {
-            "ds_web_auth_token": self._ds_web_auth_token,
-            "trust_token": self._trust_token,
-            "scnt": self._scnt,
-            "session_id": self._session_id,
-            "findme_url": self._findme_url,
-            "cookies": dict(self._cookies),
-        }
+        return {"cookie_dir": self._cookie_dir}
 
-    def _auth_headers(self) -> dict[str, str]:
-        h = {
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "X-Apple-Widget-Key": APPLE_WIDGET_KEY,
-            "X-Requested-With": "XMLHttpRequest",
-            "Origin": "https://idmsa.apple.com",
-            "Referer": "https://idmsa.apple.com/",
-        }
-        if self._scnt:
-            h["scnt"] = self._scnt
-        if self._session_id:
-            h["X-Apple-ID-Session-Id"] = self._session_id
-        return h
+    def _create_api_sync(self, apple_id: str, password: str) -> Any:
+        try:
+            from pyicloud import PyiCloudService  # noqa: PLC0415
+            from pyicloud.exceptions import (  # noqa: PLC0415
+                PyiCloudAPIResponseException,
+                PyiCloudFailedLoginException,
+            )
+        except ImportError as err:
+            raise ProviderConnectionError(
+                "La bibliothèque pyicloud n'est pas encore installée — redémarrez Home Assistant après mise à jour."
+            ) from err
 
-    def _icloud_headers(self) -> dict[str, str]:
-        return {
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "Origin": "https://www.icloud.com",
-            "Referer": "https://www.icloud.com/",
-        }
+        try:
+            api = PyiCloudService(
+                apple_id,
+                password,
+                cookie_directory=self._cookie_dir or None,
+            )
+            return api
+        except PyiCloudFailedLoginException as err:
+            _LOGGER.warning("DomoLink Localiser Apple login rejected: %s", err)
+            raise ProviderAuthError("Identifiant ou mot de passe Apple refusé.") from err
+        except PyiCloudAPIResponseException as err:
+            _LOGGER.warning("DomoLink Localiser Apple API error: %s", err)
+            raise ProviderConnectionError(f"Erreur API Apple : {err}") from err
+        except Exception as err:
+            _LOGGER.warning("DomoLink Localiser Apple connection error: %s", err)
+            raise ProviderConnectionError(f"Erreur connexion Apple : {err}") from err
+
+    def _validate_2fa_sync(self, code: str) -> bool:
+        if self._api is None:
+            raise ProviderAuthError("Session Apple expirée, recommencez la connexion.")
+        clean = re.sub(r"\D+", "", str(code))
+        ok = bool(self._api.validate_2fa_code(clean))
+        if ok and not getattr(self._api, "is_trusted_session", True):
+            try:
+                self._api.trust_session()
+            except Exception:
+                pass
+        return ok
 
     async def async_authenticate(self, twofa_code: str | None = None) -> dict[str, Any]:
-        """Authenticate with Apple ID + optional 6-digit 2FA code."""
+        """Authenticate with Apple ID via pyicloud SRP-6a + optional 2FA code."""
         apple_id = str(self.config.get(CONF_APPLE_ID) or "").strip()
         password = str(self.config.get(CONF_APPLE_PASSWORD) or "")
         if not apple_id or not password:
             raise ProviderAuthError("Identifiant Apple et mot de passe requis.")
 
-        session = async_get_clientsession(self.hass)
-        timeout = aiohttp.ClientTimeout(total=20)
+        if twofa_code and self._api is not None:
+            ok = await self.hass.async_add_executor_job(self._validate_2fa_sync, twofa_code)
+            if not ok:
+                raise ProviderAuthError("Code de vérification Apple 2FA invalide.")
+            return self.export_session()
 
-        try:
-            if twofa_code and self._session_id and self._scnt:
-                code_clean = re.sub(r"\D+", "", str(twofa_code))
-                async with session.post(
-                    APPLE_2FA_URL,
-                    headers=self._auth_headers(),
-                    json={"securityCode": {"code": code_clean}},
-                    timeout=timeout,
-                ) as resp:
-                    if resp.status not in (200, 204):
-                        raise ProviderAuthError(f"Code 2FA Apple refusé (HTTP {resp.status}).")
-                async with session.get(
-                    APPLE_TRUST_URL,
-                    headers=self._auth_headers(),
-                    timeout=timeout,
-                ) as resp_t:
-                    if resp_t.headers.get("X-Apple-Session-Token"):
-                        self._ds_web_auth_token = resp_t.headers["X-Apple-Session-Token"]
-                    if resp_t.headers.get("X-Apple-TwoSV-Trust-Token"):
-                        self._trust_token = resp_t.headers["X-Apple-TwoSV-Trust-Token"]
-            else:
-                payload = {
-                    "accountName": apple_id,
-                    "password": password,
-                    "rememberMe": True,
-                    "trustTokens": [self._trust_token] if self._trust_token else [],
-                }
-                async with session.post(
-                    APPLE_AUTH_URL,
-                    headers=self._auth_headers(),
-                    json=payload,
-                    timeout=timeout,
-                ) as resp:
-                    if resp.headers.get("scnt"):
-                        self._scnt = resp.headers["scnt"]
-                    if resp.headers.get("X-Apple-ID-Session-Id"):
-                        self._session_id = resp.headers["X-Apple-ID-Session-Id"]
-                    if resp.headers.get("X-Apple-Session-Token"):
-                        self._ds_web_auth_token = resp.headers["X-Apple-Session-Token"]
-                    if resp.status == 409:
-                        raise ProviderTwoFactorRequired(
-                            "Validation Apple 2FA requise (saisissez le code à 6 chiffres reçu sur votre appareil Apple)."
-                        )
-                    if resp.status in (401, 403):
-                        raise ProviderAuthError("Identifiants Apple refusés.")
-                    if resp.status >= 400:
-                        raise ProviderConnectionError(f"Erreur connexion Apple (HTTP {resp.status}).")
+        self._api = await self.hass.async_add_executor_job(
+            self._create_api_sync, apple_id, password
+        )
+        if getattr(self._api, "requires_2fa", False) or getattr(self._api, "requires_2sa", False):
+            raise ProviderTwoFactorRequired(
+                "Validation Apple 2FA requise : saisissez le code à 6 chiffres reçu sur votre appareil Apple."
+            )
+        return self.export_session()
 
-            # Exchange auth token for iCloud Find My webservice URL + cookies
-            login_payload = {
-                "dsWebAuthToken": self._ds_web_auth_token or "",
-                "trustToken": self._trust_token or "",
-                "extended_login": True,
-            }
-            async with session.post(
-                ICLOUD_ACCOUNT_LOGIN_URL,
-                headers=self._icloud_headers(),
-                json=login_payload,
-                timeout=timeout,
-            ) as resp_l:
-                if resp_l.status in (401, 403):
-                    raise ProviderAuthError("Session iCloud refusée (reconnexion requise).")
-                if resp_l.status >= 400:
-                    raise ProviderConnectionError(f"Erreur iCloud accountLogin (HTTP {resp_l.status}).")
-                data = await resp_l.json(content_type=None)
-                for k, c in resp_l.cookies.items():
-                    self._cookies[k] = c.value
-                findme = (data.get("webservices") or {}).get("findme") or {}
-                self._findme_url = findme.get("url")
-                if not self._findme_url:
-                    raise ProviderConnectionError("Service Apple Localiser (findme) indisponible sur ce compte.")
-                return self.export_session()
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise ProviderConnectionError(f"Erreur réseau Apple iCloud : {err}") from err
+    def _fetch_devices_sync(self) -> list[dict[str, Any]]:
+        if self._api is None:
+            apple_id = str(self.config.get(CONF_APPLE_ID) or "").strip()
+            password = str(self.config.get(CONF_APPLE_PASSWORD) or "")
+            self._api = self._create_api_sync(apple_id, password)
+            if getattr(self._api, "requires_2fa", False):
+                raise ProviderTwoFactorRequired("Session Apple 2FA expirée — réauthentification requise.")
+        out: list[dict[str, Any]] = []
+        for dev in self._api.devices:
+            try:
+                data = dev.data if isinstance(getattr(dev, "data", None), dict) else {}
+                out.append(data)
+            except Exception:
+                continue
+        return out
 
     async def async_fetch_entities(self) -> list[TrackedEntity]:
-        if not self._findme_url or not self._cookies:
-            await self.async_authenticate()
-
-        session = async_get_clientsession(self.hass)
-        url = f"{self._findme_url.rstrip('/')}/fmipservice/client/web/refreshClient"
-        body = {
-            "clientContext": {
-                "appName": "iCloud Find (Web)",
-                "appVersion": "2.0",
-                "shouldLocate": True,
-                "selectedDevice": "all",
-            }
-        }
-        try:
-            async with session.post(
-                url,
-                headers=self._icloud_headers(),
-                cookies=self._cookies,
-                json=body,
-                timeout=aiohttp.ClientTimeout(total=20),
-            ) as resp:
-                if resp.status in (401, 450, 403):
-                    raise ProviderAuthError(f"Session Apple iCloud expirée (HTTP {resp.status}).")
-                if resp.status >= 400:
-                    raise ProviderConnectionError(f"Erreur Apple Find My (HTTP {resp.status}).")
-                data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise ProviderConnectionError(f"Erreur réseau Apple Find My : {err}") from err
-
-        devices = data.get("content") or []
+        devices = await self.hass.async_add_executor_job(self._fetch_devices_sync)
         results: list[TrackedEntity] = []
         for raw in devices:
-            if not isinstance(raw, dict):
-                continue
             dev_id = str(raw.get("id") or "")
             if not dev_id:
                 continue
@@ -261,20 +286,23 @@ class AppleICloudProvider(BaseLocationProvider):
             )
         return results
 
-    async def async_play_sound(self, native_id: str, message: str = "DomoLink Localiser") -> None:
-        if not self._findme_url:
+    def _play_sound_sync(self, native_id: str, message: str) -> None:
+        if self._api is None:
             raise ProviderAuthError("Session Apple iCloud non connectée.")
-        session = async_get_clientsession(self.hass)
-        url = f"{self._findme_url.rstrip('/')}/fmipservice/client/web/playSound"
-        async with session.post(
-            url,
-            headers=self._icloud_headers(),
-            cookies=self._cookies,
-            json={"device": native_id, "subject": message or "Alerte DomoLink Localiser"},
-            timeout=aiohttp.ClientTimeout(total=15),
-        ) as resp:
-            if resp.status >= 400:
-                raise ProviderConnectionError(f"Apple Play Sound refusé (HTTP {resp.status}).")
+        dev = self._api.devices[native_id]
+        dev.play_sound(subject=message or "Alerte DomoLink Localiser")
+
+    async def async_play_sound(self, native_id: str, message: str = "DomoLink Localiser") -> None:
+        try:
+            await self.hass.async_add_executor_job(self._play_sound_sync, native_id, message)
+        except Exception as err:
+            raise ProviderConnectionError(f"Apple Play Sound échoué : {err}") from err
+
+    def _lost_mode_sync(self, native_id: str, phone: str, message: str) -> None:
+        if self._api is None:
+            raise ProviderAuthError("Session Apple iCloud non connectée.")
+        dev = self._api.devices[native_id]
+        dev.lost_device(number=phone, text=message)
 
     async def async_lost_mode(
         self,
@@ -283,24 +311,9 @@ class AppleICloudProvider(BaseLocationProvider):
         phone_number: str = "",
         message: str = "Cet appareil a été perdu. Merci de contacter son propriétaire.",
     ) -> None:
-        if not self._findme_url:
-            raise ProviderAuthError("Session Apple iCloud non connectée.")
-        session = async_get_clientsession(self.hass)
-        url = f"{self._findme_url.rstrip('/')}/fmipservice/client/web/lostDevice"
-        payload = {
-            "device": native_id,
-            "lostModeEnabled": bool(enabled),
-            "trackingEnabled": bool(enabled),
-            "ownerNbr": phone_number,
-            "text": message,
-            "emailUpdates": True,
-        }
-        async with session.post(
-            url,
-            headers=self._icloud_headers(),
-            cookies=self._cookies,
-            json=payload,
-            timeout=aiohttp.ClientTimeout(total=15),
-        ) as resp:
-            if resp.status >= 400:
-                raise ProviderConnectionError(f"Apple Mode Perdu refusé (HTTP {resp.status}).")
+        try:
+            await self.hass.async_add_executor_job(
+                self._lost_mode_sync, native_id, phone_number, message
+            )
+        except Exception as err:
+            raise ProviderConnectionError(f"Apple Mode Perdu échoué : {err}") from err

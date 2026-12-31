@@ -46,7 +46,10 @@ from .providers import (
     ProviderConnectionError,
     ProviderTwoFactorRequired,
 )
-from .providers.apple_icloud import AppleICloudProvider
+from .providers.apple_icloud import (
+    AppleICloudProvider,
+    discover_existing_ha_apple_accounts,
+)
 
 
 class DomoLinkLocaliserConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -104,32 +107,62 @@ class DomoLinkLocaliserConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
+        existing = discover_existing_ha_apple_accounts(self.hass)
+        existing_map = {a["apple_id"]: a for a in existing}
+
         if user_input is not None:
-            data = {CONF_SOURCE_TYPE: SOURCE_APPLE_ICLOUD, **user_input}
-            self._pending_data = data
-            self._apple_provider = AppleICloudProvider(self.hass, "config_flow", data)
-            try:
-                sess = await self._apple_provider.async_authenticate()
-                return self.async_create_entry(
-                    title=f"Apple Localiser ({user_input[CONF_APPLE_ID]})",
-                    data={**data, **sess},
-                )
-            except ProviderTwoFactorRequired:
-                return await self.async_step_apple_2fa()
-            except ProviderAuthError:
+            chosen_existing = str(user_input.get("existing_account") or "")
+            if chosen_existing and chosen_existing in existing_map:
+                acct = existing_map[chosen_existing]
+                apple_id = acct["apple_id"]
+                password = acct["password"] or str(user_input.get(CONF_APPLE_PASSWORD) or "")
+                cookie_dir = acct.get("cookie_dir") or ""
+            else:
+                apple_id = str(user_input.get(CONF_APPLE_ID) or "").strip()
+                password = str(user_input.get(CONF_APPLE_PASSWORD) or "")
+                cookie_dir = ""
+
+            if not apple_id or not password:
                 errors["base"] = "invalid_auth"
-            except ProviderConnectionError:
-                errors["base"] = "cannot_connect"
+            else:
+                data = {
+                    CONF_SOURCE_TYPE: SOURCE_APPLE_ICLOUD,
+                    CONF_APPLE_ID: apple_id,
+                    CONF_APPLE_PASSWORD: password,
+                    CONF_NOTIFY_SERVICE: user_input.get(CONF_NOTIFY_SERVICE, ""),
+                    "cookie_dir": cookie_dir,
+                }
+                self._pending_data = data
+                self._apple_provider = AppleICloudProvider(self.hass, "config_flow", data)
+                try:
+                    sess = await self._apple_provider.async_authenticate()
+                    return self.async_create_entry(
+                        title=f"Apple Localiser ({apple_id})",
+                        data={**data, **sess},
+                    )
+                except ProviderTwoFactorRequired:
+                    return await self.async_step_apple_2fa()
+                except ProviderAuthError:
+                    errors["base"] = "invalid_auth"
+                except ProviderConnectionError:
+                    errors["base"] = "cannot_connect"
+
+        schema: dict[Any, Any] = {}
+        if existing:
+            choices = {"": "— Saisir un nouveau compte Apple —"}
+            for a in existing:
+                choices[a["apple_id"]] = a["label"]
+            schema[vol.Optional("existing_account", default=existing[0]["apple_id"])] = vol.In(choices)
+            schema[vol.Optional(CONF_APPLE_ID, default="")] = str
+            schema[vol.Optional(CONF_APPLE_PASSWORD, default="")] = str
+        else:
+            schema[vol.Required(CONF_APPLE_ID)] = str
+            schema[vol.Required(CONF_APPLE_PASSWORD)] = str
+        schema[vol.Optional(CONF_NOTIFY_SERVICE, default="")] = str
 
         return self.async_show_form(
             step_id="apple",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_APPLE_ID): str,
-                    vol.Required(CONF_APPLE_PASSWORD): str,
-                    vol.Optional(CONF_NOTIFY_SERVICE, default=""): str,
-                }
-            ),
+            data_schema=vol.Schema(schema),
             errors=errors,
         )
 

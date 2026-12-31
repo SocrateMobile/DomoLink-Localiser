@@ -20,10 +20,11 @@
       },
       "apple": {
         "title": "Connexion Apple Localiser (iCloud)",
-        "description": "Connectez votre identifiant Apple (validation 2FA supportée à l'étape suivante).",
+        "description": "Sélectionnez un compte Apple déjà configuré dans Home Assistant (iCloud / iCloud3) ou saisissez un nouvel identifiant Apple (authentification SRP-6a + 2FA).",
         "data": {
-          "apple_id": "Identifiant Apple (email)",
-          "apple_password": "Mot de passe Apple",
+          "existing_account": "Compte Apple déjà détecté sur Home Assistant (import auto)",
+          "apple_id": "Identifiant Apple (si nouveau compte)",
+          "apple_password": "Mot de passe Apple (si nouveau compte)",
           "notify_service": "Service de notification (optionnel)"
         }
       },
