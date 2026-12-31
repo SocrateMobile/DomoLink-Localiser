@@ -1,0 +1,14 @@
+{
+  "domain": "domolink_localiser",
+  "name": "DomoLink Localiser",
+  "after_dependencies": ["person", "zone", "mobile_app", "icloud3", "domolink_box"],
+  "codeowners": ["@SocrateMobile"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http"],
+  "documentation": "https://github.com/SocrateMobile/DomoLink-Localiser",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/SocrateMobile/DomoLink-Localiser/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

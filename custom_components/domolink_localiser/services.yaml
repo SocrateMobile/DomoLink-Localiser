@@ -1,0 +1,129 @@
+force_locate:
+  name: Forcer la localisation
+  description: Force une actualisation GPS immédiate sur un appareil précis ou sur tous les comptes.
+  fields:
+    uid:
+      name: UID appareil (optionnel)
+      selector:
+        text:
+
+play_sound:
+  name: Faire sonner un appareil
+  description: Déclenche une sonnerie sur un appareil Apple, Android ou Companion App.
+  fields:
+    uid:
+      name: UID appareil
+      required: true
+      selector:
+        text:
+    message:
+      name: Message affiché
+      selector:
+        text:
+
+lost_mode:
+  name: Activer / Désactiver le Mode Perdu
+  description: Active le Mode Perdu sur un appareil compatible (Apple iCloud).
+  fields:
+    uid:
+      name: UID appareil
+      required: true
+      selector:
+        text:
+    enabled:
+      name: Activer
+      default: true
+      selector:
+        boolean:
+    phone_number:
+      name: Numéro de contact
+      selector:
+        text:
+    message:
+      name: Message sur l'écran verrouillé
+      selector:
+        text:
+
+set_privacy_mode:
+  name: Activer / Désactiver le Mode Privé (Fantôme)
+  description: Masque temporairement la position GPS exacte sur la carte (0 = désactiver).
+  fields:
+    uid:
+      name: UID personne / appareil
+      required: true
+      selector:
+        text:
+    duration_minutes:
+      name: Durée (minutes, 0 = désactiver)
+      default: 120
+      selector:
+        number:
+          min: 0
+          max: 1440
+
+send_checkin_sos:
+  name: Envoyer un Check-in ou SOS familial
+  description: Partage instantanément la position actuelle et l'adresse aux membres du foyer.
+  fields:
+    uid:
+      name: UID personne
+      required: true
+      selector:
+        text:
+    sos:
+      name: Mode Urgence SOS
+      default: false
+      selector:
+        boolean:
+
+push_item_location:
+  name: Mettre à jour la position d'un AirTag / Objet
+  description: Pousse manuellement ou via automatisation la position GPS d'un AirTag ou tracker.
+  fields:
+    name:
+      name: Nom de l'objet
+      required: true
+      selector:
+        text:
+    serial:
+      name: Identifiant / Numéro de série
+      selector:
+        text:
+    latitude:
+      name: Latitude
+      required: true
+      selector:
+        number:
+          min: -90
+          max: 90
+          step: any
+    longitude:
+      name: Longitude
+      required: true
+      selector:
+        number:
+          min: -180
+          max: 180
+          step: any
+    accuracy:
+      name: Précision (mètres)
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 500
+    battery_pct:
+      name: Batterie (%)
+      selector:
+        number:
+          min: 0
+          max: 100
+    emoji:
+      name: Emoji
+      example: "🔑"
+      selector:
+        text:
+    address:
+      name: Adresse (optionnel)
+      selector:
+        text:

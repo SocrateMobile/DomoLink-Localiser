@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "DomoLink Localiser — Add a Source",
+        "description": "Choose the tracking source to add (you can add multiple Apple, Google, AirTag, and HA Bridge accounts).",
+        "data": {
+          "source_type": "Source Type"
+        }
+      },
+      "ha_bridge": {
+        "title": "Home Assistant Bridge (Persons, Devices, iCloud3, BLE)",
+        "description": "Automatically aggregates your HA person.*, device_tracker.*, Companion App, Wi-Fi Box and local BLE beacons.",
+        "data": {
+          "include_persons": "Include persons (person.*)",
+          "include_trackers": "Include GPS & BLE trackers (device_tracker.*)",
+          "notify_service": "Family notify service (e.g. notify.mobile_app_iphone)",
+          "show_sidebar": "Show sidebar panel"
+        }
+      },
+      "apple": {
+        "title": "Apple Find My (iCloud) Login",
+        "description": "Sign in with your Apple ID (2FA code verification supported on the next step).",
+        "data": {
+          "apple_id": "Apple ID (email)",
+          "apple_password": "Apple Password",
+          "notify_service": "Notify service (optional)"
+        }
+      },
+      "apple_2fa": {
+        "title": "Apple 2FA Verification",
+        "description": "Enter the 6-digit verification code displayed on your trusted Apple device.",
+        "data": {
+          "twofa_code": "6-digit verification code"
+        }
+      },
+      "google": {
+        "title": "Google Find Hub Login",
+        "description": "Detects Android devices and Google Find Hub trackers (via googlefindmy bridge or optional Google token).",
+        "data": {
+          "google_email": "Gmail address (optional)",
+          "google_aas_token": "Google Find Hub token (optional if googlefindmy installed)",
+          "notify_service": "Notify service (optional)"
+        }
+      },
+      "airtag": {
+        "title": "AirTags & Find My Items (macOS Webhook)",
+        "description": "Sets up the secure `/api/domolink_localiser/airtags` webhook to receive live AirTag GPS positions from the companion macOS script.",
+        "data": {
+          "webhook_token": "Secret X-DomoLink-Token",
+          "notify_service": "Notify service (optional)"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid credentials",
+      "invalid_2fa": "Apple rejected the 2FA code",
+      "cannot_connect": "Unable to connect to server"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "DomoLink Localiser Options",
+        "data": {
+          "approaching_km": "Pre-arrival threshold: distance to home (km)",
+          "approaching_min": "Pre-arrival threshold: ETA (min)",
+          "left_behind_m": "Left-behind alert distance (meters)",
+          "low_battery_pct": "Low battery away threshold (%)",
+          "notify_service": "Family notify service (e.g. notify.mobile_app_iphone)",
+          "enable_geocoding": "Enable reverse address geocoding (OpenStreetMap)",
+          "enable_osrm_eta": "Enable live driving ETA (OSRM)",
+          "show_sidebar": "Show sidebar panel"
+        }
+      }
+    }
+  }
+}

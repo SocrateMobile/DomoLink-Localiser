@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "DomoLink Localiser — Ajouter une source",
+        "description": "Choisissez la source à connecter (vous pouvez ajouter autant de comptes Apple, Google, AirTags ou Pont HA que souhaité).",
+        "data": {
+          "source_type": "Type de source"
+        }
+      },
+      "ha_bridge": {
+        "title": "Pont Home Assistant (Personnes, Appareils, iCloud3, BLE)",
+        "description": "Agrège automatiquement vos entités person.*, device_tracker.*, Companion App, Wi-Fi Box et balises BLE locales.",
+        "data": {
+          "include_persons": "Inclure les personnes (person.*)",
+          "include_trackers": "Inclure les appareils & trackers BLE/GPS (device_tracker.*)",
+          "notify_service": "Service de notification familial (ex. notify.mobile_app_iphone)",
+          "show_sidebar": "Afficher le panneau latéral « DomoLink Localiser »"
+        }
+      },
+      "apple": {
+        "title": "Connexion Apple Localiser (iCloud)",
+        "description": "Connectez votre identifiant Apple (validation 2FA supportée à l'étape suivante).",
+        "data": {
+          "apple_id": "Identifiant Apple (email)",
+          "apple_password": "Mot de passe Apple",
+          "notify_service": "Service de notification (optionnel)"
+        }
+      },
+      "apple_2fa": {
+        "title": "Validation Apple 2FA",
+        "description": "Saisissez le code à 6 chiffres affiché sur votre iPhone / Mac.",
+        "data": {
+          "twofa_code": "Code de vérification à 6 chiffres"
+        }
+      },
+      "google": {
+        "title": "Connexion Google Localiser / Find Hub",
+        "description": "Détecte automatiquement vos trackers Android / Google Find Hub (via pont googlefindmy ou jeton Google optionnel).",
+        "data": {
+          "google_email": "Adresse Gmail (optionnel)",
+          "google_aas_token": "Jeton Google Find Hub (optionnel si googlefindmy installé)",
+          "notify_service": "Service de notification (optionnel)"
+        }
+      },
+      "airtag": {
+        "title": "AirTags & Objets Find My (Webhook macOS)",
+        "description": "Configure le webhook sécurisé `/api/domolink_localiser/airtags` pour recevoir les positions GPS réelles de vos AirTags depuis le script compagnon macOS.",
+        "data": {
+          "webhook_token": "Jeton secret X-DomoLink-Token",
+          "notify_service": "Service de notification (optionnel)"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Identifiants invalides",
+      "invalid_2fa": "Code 2FA refusé par Apple",
+      "cannot_connect": "Impossible de joindre le serveur"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options DomoLink Localiser",
+        "data": {
+          "approaching_km": "Seuil pré-arrivée : distance domicile (km)",
+          "approaching_min": "Seuil pré-arrivée : temps trajet estimé (min)",
+          "left_behind_m": "Seuil alerte d'oubli (mètres)",
+          "low_battery_pct": "Seuil alerte batterie faible hors domicile (%)",
+          "notify_service": "Service de notification familial (ex. notify.mobile_app_iphone)",
+          "enable_geocoding": "Activer le géocodage d'adresse (OpenStreetMap)",
+          "enable_osrm_eta": "Activer le temps de trajet réel (OSRM)",
+          "show_sidebar": "Afficher le panneau latéral « DomoLink Localiser »"
+        }
+      }
+    }
+  }
+}
