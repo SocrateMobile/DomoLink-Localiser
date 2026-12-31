@@ -44,16 +44,19 @@ const DIR_LABELS = {
 const MAP_TILES = {
   auto: null,
   light: {
-    url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-    attr: "© OpenStreetMap © CARTO",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attr: "© OpenStreetMap contributors",
+    darkFilter: false,
   },
   dark: {
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attr: "© OpenStreetMap © CARTO",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attr: "© OpenStreetMap contributors",
+    darkFilter: true,
   },
   satellite: {
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attr: "© Esri",
+    darkFilter: false,
   },
 };
 
@@ -295,6 +298,9 @@ class DomoLinkLocaliserPanel extends HTMLElement {
 
         .map-pane { position: relative; height: 100%; width: 100%; }
         #map-canvas { height: 100%; width: 100%; z-index: 1; }
+        #map-canvas.map-dark-tiles .leaflet-tile-pane {
+          filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
+        }
         .map-controls {
           position: absolute; top: 14px; right: 14px; z-index: 500;
           display: flex; gap: 6px; flex-wrap: wrap;
@@ -566,6 +572,10 @@ class DomoLinkLocaliserPanel extends HTMLElement {
     const spec = MAP_TILES[styleKey] || MAP_TILES.dark;
     if (this._tileLayer) this._map.removeLayer(this._tileLayer);
     this._tileLayer = window.L.tileLayer(spec.url, { attribution: spec.attr, maxZoom: 19 }).addTo(this._map);
+    const canvas = this.shadowRoot?.getElementById("map-canvas");
+    if (canvas) {
+      canvas.classList.toggle("map-dark-tiles", Boolean(spec.darkFilter));
+    }
   }
 
   async _ensureMapAndDraw() {
