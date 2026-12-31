@@ -107,7 +107,9 @@ class DomoLinkLocaliserConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
-        existing = discover_existing_ha_apple_accounts(self.hass)
+        existing = await self.hass.async_add_executor_job(
+            discover_existing_ha_apple_accounts, self.hass
+        )
         existing_map = {a["apple_id"]: a for a in existing}
 
         if user_input is not None:

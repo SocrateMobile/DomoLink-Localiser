@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import shutil
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -151,11 +152,57 @@ class AppleICloudProvider(BaseLocationProvider):
                 pass
             self._cookie_dir = str(cdir)
 
+    def _seed_existing_cookies_sync(self, apple_id: str) -> None:
+        """Copy the newest existing HA iCloud / iCloud3 cookie & session files if available."""
+        if not self._cookie_dir or not hasattr(self.hass, "config") or not hasattr(self.hass.config, "path"):
+            return
+        clean = re.sub(r"[^a-zA-Z0-9]+", "", apple_id.lower())
+        if not clean:
+            return
+        dest_dir = Path(self._cookie_dir)
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            return
+        dest_cookie = dest_dir / f"{clean}.cookiejar"
+        dest_session = dest_dir / f"{clean}.session"
+        dest_mtime = dest_session.stat().st_mtime if dest_session.is_file() else 0.0
+
+        candidates = [
+            (
+                Path(self.hass.config.path(".storage", "icloud", f"{clean}.cookiejar")),
+                Path(self.hass.config.path(".storage", "icloud", f"{clean}.session")),
+            ),
+            (
+                Path(self.hass.config.path(".storage", "icloud3.apple_acct", f"{clean}.cookies")),
+                Path(self.hass.config.path(".storage", "icloud3.apple_acct", f"{clean}.session")),
+            ),
+        ]
+        best: tuple[float, Path, Path] | None = None
+        for c_path, s_path in candidates:
+            if c_path.is_file() and s_path.is_file():
+                mtime = max(c_path.stat().st_mtime, s_path.stat().st_mtime)
+                if mtime > dest_mtime and (best is None or mtime > best[0]):
+                    best = (mtime, c_path, s_path)
+
+        if best is not None:
+            _, src_cookie, src_session = best
+            try:
+                shutil.copy2(src_cookie, dest_cookie)
+                shutil.copy2(src_session, dest_session)
+                _LOGGER.info(
+                    "DomoLink Localiser: reused existing HA iCloud session from %s",
+                    src_cookie.parent.name,
+                )
+            except Exception as err:
+                _LOGGER.debug("DomoLink Localiser cookie seed skipped: %s", err)
+
     def export_session(self) -> dict[str, Any]:
         return {"cookie_dir": self._cookie_dir}
 
     def _create_api_sync(self, apple_id: str, password: str) -> Any:
         try:
+            import pyicloud  # noqa: PLC0415
             from pyicloud import PyiCloudService  # noqa: PLC0415
             from pyicloud.exceptions import (  # noqa: PLC0415
                 PyiCloudAPIResponseException,
@@ -166,6 +213,12 @@ class AppleICloudProvider(BaseLocationProvider):
                 "La bibliothèque pyicloud n'est pas encore installée — redémarrez Home Assistant après mise à jour."
             ) from err
 
+        self._seed_existing_cookies_sync(apple_id)
+        _LOGGER.debug(
+            "DomoLink Localiser: initializing PyiCloudService (pyicloud=%s, cookie_dir=%s)",
+            getattr(pyicloud, "__version__", "?"),
+            self._cookie_dir,
+        )
         try:
             api = PyiCloudService(
                 apple_id,
@@ -193,21 +246,67 @@ class AppleICloudProvider(BaseLocationProvider):
 
         # Handle both modern 2FA (trusted device) and legacy 2SA
         if getattr(self._api, "requires_2fa", False):
+            ok = False
             try:
                 ok = bool(self._api.validate_2fa_code(clean))
             except Exception as err:
                 _LOGGER.warning("DomoLink Localiser validate_2fa_code exception: %s", err)
                 ok = False
+
+            # Fallback for older pyicloud versions that reject Apple's HTTP 409/204 response format
+            if not ok and hasattr(self._api, "session") and hasattr(self._api, "_get_auth_headers"):
+                auth_ep = getattr(self._api, "AUTH_ENDPOINT", "https://idmsa.apple.com/appleauth/auth")
+                headers = self._api._get_auth_headers(
+                    {"Accept": "application/json", "Content-Type": "application/json"}
+                )
+                try:
+                    raw_sess = getattr(self._api.session, "_session", self._api.session)
+                    resp = raw_sess.post(
+                        f"{auth_ep}/verify/trusteddevice/securitycode",
+                        params=getattr(self._api, "params", None),
+                        data=json.dumps({"securityCode": {"code": clean}}),
+                        headers=headers,
+                        timeout=15,
+                    )
+                    status = getattr(resp, "status_code", 0)
+                    body_snippet = ""
+                    try:
+                        body_json = resp.json()
+                        errs = body_json.get("serviceErrors") or body_json.get("error") or ""
+                        body_snippet = str(errs)[:240]
+                    except Exception:
+                        body_snippet = str(getattr(resp, "text", ""))[:180]
+                    _LOGGER.warning(
+                        "DomoLink Localiser Apple 2FA direct check: HTTP %s (%s)",
+                        status,
+                        body_snippet or "no body",
+                    )
+                    if status in (200, 204):
+                        ok = True
+                    elif status == 409 and "-21669" not in body_snippet:
+                        # Some Apple 2026 challenges return 409 even when trust_session can proceed
+                        try:
+                            if self._api.trust_session():
+                                ok = True
+                        except Exception:
+                            pass
+                except Exception as err:
+                    _LOGGER.debug("DomoLink Localiser 2FA direct fallback error: %s", err)
+
             if ok:
                 try:
                     if not getattr(self._api, "is_trusted_session", True):
                         self._api.trust_session()
                 except Exception as err:
                     _LOGGER.debug("DomoLink Localiser trust_session warning: %s", err)
+                try:
+                    self._api.authenticate(force_refresh=True)
+                except Exception:
+                    pass
                 return True
+
             _LOGGER.warning(
-                "DomoLink Localiser Apple 2FA rejected (requires_2fa=%s, is_trusted=%s). "
-                "Vérifiez que vous avez bien cliqué 'Autoriser' sur la popup Apple puis saisi le nouveau code affiché.",
+                "DomoLink Localiser Apple 2FA rejected (requires_2fa=%s, is_trusted=%s).",
                 getattr(self._api, "requires_2fa", None),
                 getattr(self._api, "is_trusted_session", None),
             )
@@ -225,20 +324,9 @@ class AppleICloudProvider(BaseLocationProvider):
         return True
 
     def _trigger_2fa_prompt_sync(self) -> None:
-        """Ensure Apple sends the trusted-device 2FA popup immediately."""
+        """Trigger legacy 2SA code delivery if required (modern 2FA popup is already sent by SRP-6a)."""
         if self._api is None:
             return
-        try:
-            # In pyicloud, calling GET /appleauth/auth with session headers ensures the popup fires
-            auth_ep = getattr(self._api, "AUTH_ENDPOINT", "https://idmsa.apple.com/appleauth/auth")
-            if hasattr(self._api, "session") and hasattr(self._api, "_get_auth_headers"):
-                self._api.session.get(
-                    auth_ep,
-                    headers=self._api._get_auth_headers(),
-                    timeout=10,
-                )
-        except Exception:
-            pass
         if getattr(self._api, "requires_2sa", False):
             devices = getattr(self._api, "trusted_devices", []) or []
             if devices:
