@@ -186,14 +186,66 @@ class AppleICloudProvider(BaseLocationProvider):
     def _validate_2fa_sync(self, code: str) -> bool:
         if self._api is None:
             raise ProviderAuthError("Session Apple expirée, recommencez la connexion.")
-        clean = re.sub(r"\D+", "", str(code))
-        ok = bool(self._api.validate_2fa_code(clean))
-        if ok and not getattr(self._api, "is_trusted_session", True):
+        clean = re.sub(r"\D+", "", str(code)).strip()
+        if len(clean) != 6:
+            _LOGGER.warning("DomoLink Localiser Apple 2FA: code length is %d (expected 6)", len(clean))
+            return False
+
+        # Handle both modern 2FA (trusted device) and legacy 2SA
+        if getattr(self._api, "requires_2fa", False):
             try:
-                self._api.trust_session()
-            except Exception:
-                pass
-        return ok
+                ok = bool(self._api.validate_2fa_code(clean))
+            except Exception as err:
+                _LOGGER.warning("DomoLink Localiser validate_2fa_code exception: %s", err)
+                ok = False
+            if ok:
+                try:
+                    if not getattr(self._api, "is_trusted_session", True):
+                        self._api.trust_session()
+                except Exception as err:
+                    _LOGGER.debug("DomoLink Localiser trust_session warning: %s", err)
+                return True
+            _LOGGER.warning(
+                "DomoLink Localiser Apple 2FA rejected (requires_2fa=%s, is_trusted=%s). "
+                "Vérifiez que vous avez bien cliqué 'Autoriser' sur la popup Apple puis saisi le nouveau code affiché.",
+                getattr(self._api, "requires_2fa", None),
+                getattr(self._api, "is_trusted_session", None),
+            )
+            return False
+
+        if getattr(self._api, "requires_2sa", False):
+            devices = getattr(self._api, "trusted_devices", []) or []
+            if devices:
+                try:
+                    return bool(self._api.validate_verification_code(devices[0], clean))
+                except Exception as err:
+                    _LOGGER.warning("DomoLink Localiser validate_verification_code exception: %s", err)
+                    return False
+
+        return True
+
+    def _trigger_2fa_prompt_sync(self) -> None:
+        """Ensure Apple sends the trusted-device 2FA popup immediately."""
+        if self._api is None:
+            return
+        try:
+            # In pyicloud, calling GET /appleauth/auth with session headers ensures the popup fires
+            auth_ep = getattr(self._api, "AUTH_ENDPOINT", "https://idmsa.apple.com/appleauth/auth")
+            if hasattr(self._api, "session") and hasattr(self._api, "_get_auth_headers"):
+                self._api.session.get(
+                    auth_ep,
+                    headers=self._api._get_auth_headers(),
+                    timeout=10,
+                )
+        except Exception:
+            pass
+        if getattr(self._api, "requires_2sa", False):
+            devices = getattr(self._api, "trusted_devices", []) or []
+            if devices:
+                try:
+                    self._api.send_verification_code(devices[0])
+                except Exception:
+                    pass
 
     async def async_authenticate(self, twofa_code: str | None = None) -> dict[str, Any]:
         """Authenticate with Apple ID via pyicloud SRP-6a + optional 2FA code."""
@@ -212,8 +264,9 @@ class AppleICloudProvider(BaseLocationProvider):
             self._create_api_sync, apple_id, password
         )
         if getattr(self._api, "requires_2fa", False) or getattr(self._api, "requires_2sa", False):
+            await self.hass.async_add_executor_job(self._trigger_2fa_prompt_sync)
             raise ProviderTwoFactorRequired(
-                "Validation Apple 2FA requise : saisissez le code à 6 chiffres reçu sur votre appareil Apple."
+                "Validation Apple 2FA requise : cliquez sur Autoriser sur votre appareil Apple puis saisissez le code à 6 chiffres."
             )
         return self.export_session()
 
